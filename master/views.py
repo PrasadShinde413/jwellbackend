@@ -1,6 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.pagination import PageNumberPagination
 from django.shortcuts import get_object_or_404
 from .models import Bhishi, Customer,Notification,BhishiPayment, SupplierAttachment
 from .models import KhatabookIn, KhatabookOut
@@ -391,6 +392,7 @@ class SaleItemCreateAPIView(APIView):
         jobwork_ids = []
         for item in items:
             item = item.copy()
+            jobwork = None
             jobwork_id = item.get('jobwork_id')
             if jobwork_id is not None:
                 try:
@@ -400,25 +402,39 @@ class SaleItemCreateAPIView(APIView):
                         {"error": "jobwork_id must be an integer."},
                         status=status.HTTP_400_BAD_REQUEST
                     )
-            if not item.get('jewelry_id') and item.get('qr_barcode_id'):
+                jobwork = JobWork.objects.filter(pk=jobwork_id).only('metal_amount').first()
+            if item.get('jobwork_id') is None:
+                matching_jobworks = JobWork.objects.filter(
+                    item=item.get('item_name'),
+                    metal_type=item.get('metal'),
+                    huid_number=item.get('huid_number'),
+                    weight_gross=item.get('gross_weight'),
+                )[:2]
+                matching_jobworks = list(matching_jobworks)
+                if len(matching_jobworks) == 1:
+                    jobwork = matching_jobworks[0]
+                    item['jobwork_id'] = jobwork.id
+                    jobwork_ids.append(item['jobwork_id'])
+                elif len(matching_jobworks) > 1:
+                    return Response(
+                        {"error": "Multiple available JobWork items match this sale item; provide jobwork_id."},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+            if jobwork is not None:
+                item['mrp'] = jobwork.metal_amount
+
+            if (
+                not item.get('jewelry_id')
+                and not item.get('jobwork_id')
+                and item.get('qr_barcode_id')
+            ):
                 try:
                     jewelry_id = int(item['qr_barcode_id'])
                 except (TypeError, ValueError):
                     jewelry_id = None
                 if jewelry_id and Jewelry.objects.filter(pk=jewelry_id).exists():
                     item['jewelry_id'] = jewelry_id
-
-            if not item.get('jobwork_id'):
-                matching_jobworks = JobWork.objects.filter(
-                    status='available',
-                    item=item.get('item_name'),
-                    metal_type=item.get('metal'),
-                    huid_number=item.get('huid_number'),
-                    weight_gross=item.get('gross_weight'),
-                )
-                if matching_jobworks.count() == 1:
-                    item['jobwork_id'] = matching_jobworks.first().id
-                    jobwork_ids.append(item['jobwork_id'])
             normalized_items.append(item)
         items = normalized_items
 
@@ -523,8 +539,10 @@ class SaleItemListCreateAPIView(APIView):
         else:
             sale_items = SaleItem.objects.all().order_by('-id')
 
-        serializer = SaleItemSerializer(sale_items, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(sale_items, request, view=self)
+        serializer = SaleItemSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
 #################################################################################################################
 

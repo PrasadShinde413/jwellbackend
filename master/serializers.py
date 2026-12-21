@@ -141,6 +141,7 @@ class SaleItemSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     sale_date = serializers.DateField(source='date', required=False)  # Alias for date field
     making_per_gram = serializers.DecimalField(source='making_charge', max_digits=10, decimal_places=2, required=False)  # Alias for making_charge
+    mrp = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, write_only=True)
 
     # 🔽 NEW FIELDS
     urd_adjustment_amount = serializers.SerializerMethodField()
@@ -165,7 +166,7 @@ class SaleItemSerializer(serializers.ModelSerializer):
             'gross_weight', 'less_weight', 'net_weight', 'rate_per_gram', 'making_type', 'making_charge', 'making_per_gram',
             'stone_charges', 'hallmark_charges', 'hm_tax_percent', 'gst_percent', 'comments', 'customer',
             'base_metal_cost', 'making_cost', 'total_tax', 'total_amount', 'bill_type', 'created_at',
-            'customer_name', 'urd_adjustment_amount', 'urd_final_amount'
+            'customer_name', 'urd_adjustment_amount', 'urd_final_amount', 'mrp'
         ]
 
         # ✅ IMPORTANT FIX - Exclude calculated fields from input validation
@@ -218,6 +219,22 @@ class SaleItemSerializer(serializers.ModelSerializer):
         ).aggregate(total=Sum("final_amount"))["total"]
 
         return total or 0
+
+    def create(self, validated_data):
+        mrp = validated_data.pop("mrp", None)
+        instance = super().create(validated_data)
+        if mrp is not None:
+            SaleItem.objects.filter(pk=instance.pk).update(total_amount=mrp)
+            instance.total_amount = mrp
+        return instance
+
+    def update(self, instance, validated_data):
+        mrp = validated_data.pop("mrp", None)
+        instance = super().update(instance, validated_data)
+        if mrp is not None:
+            SaleItem.objects.filter(pk=instance.pk).update(total_amount=mrp)
+            instance.total_amount = mrp
+        return instance
 
     # -------------------------
     # DATE PARSING (unchanged)
@@ -1284,6 +1301,7 @@ from .models import JobWork, Order, OrderManagement
 class JobWorkSerializer(serializers.ModelSerializer):
     qr_code_url = serializers.SerializerMethodField(read_only=True)
     order_details = serializers.SerializerMethodField(read_only=True)
+    salesperson_name = serializers.SerializerMethodField(read_only=True)
     order_id = serializers.IntegerField(write_only=True, required=False)
 
     class Meta:
@@ -1338,6 +1356,13 @@ class JobWorkSerializer(serializers.ModelSerializer):
                 'status': obj.order.status
             }
         return None
+
+    def get_salesperson_name(self, obj):
+        if not obj.order:
+            return None
+        return Order.objects.filter(
+            order_id=obj.order.order_no
+        ).values_list('salesperson_name', flat=True).first()
 #################################################################################################################
 
 
@@ -1532,6 +1557,7 @@ class CraftsmanPaymentAttachmentSerializer(serializers.ModelSerializer):
 class CraftsmanPaymentSerializer(serializers.ModelSerializer):
     attachments = CraftsmanPaymentAttachmentSerializer(many=True, read_only=True)
     order_details = serializers.SerializerMethodField(read_only=True)
+    salesperson_name = serializers.SerializerMethodField(read_only=True)
     allocated_orders = serializers.SerializerMethodField(read_only=True)
     total_orders_taken = serializers.SerializerMethodField(read_only=True)
     completed_orders = serializers.SerializerMethodField(read_only=True)
@@ -1540,7 +1566,7 @@ class CraftsmanPaymentSerializer(serializers.ModelSerializer):
         model = CraftsmanPayment
         fields = [
             'id', 'craftsman_name', 'phone_number', 'address', 'work_issue',
-            'order', 'order_details', 'allocated_orders', 'amount_given', 'amount_taken', 'date',
+            'order', 'order_details', 'salesperson_name', 'allocated_orders', 'amount_given', 'amount_taken', 'date',
             'total_orders_taken', 'completed_orders', 'attachments', 'created_at',
         ]
         read_only_fields = ['id', 'attachments', 'created_at']
@@ -1554,6 +1580,13 @@ class CraftsmanPaymentSerializer(serializers.ModelSerializer):
             'customer_name': obj.order.customer_name,
             'status': obj.order.status,
         }
+
+    def get_salesperson_name(self, obj):
+        if not obj.order:
+            return None
+        return Order.objects.filter(
+            order_id=obj.order.order_no
+        ).values_list('salesperson_name', flat=True).first()
 
     def get_allocated_orders(self, obj):
         job_works = JobWork.objects.filter(
